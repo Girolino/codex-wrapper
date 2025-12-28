@@ -1,4 +1,4 @@
-"""Utility helpers for discovering and caching Codex models."""
+"""Utility helpers for discovering and caching Codex and Claude models."""
 
 import logging
 import os
@@ -10,6 +10,13 @@ from .codex import (
     builtin_reasoning_aliases,
     list_codex_models,
     DEFAULT_CODEX_MODEL,
+)
+from .claude import (
+    CLAUDE_MODELS,
+    CLAUDE_ALIASES,
+    DEFAULT_CLAUDE_MODEL,
+    is_claude_model,
+    resolve_claude_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,7 +71,7 @@ def _merge_default_reasoning_aliases(
 
 
 async def initialize_model_registry() -> List[str]:
-    """Populate the available model list based on Codex CLI presets."""
+    """Populate the available model list based on Codex CLI presets and Claude models."""
 
     global _AVAILABLE_MODELS, _LAST_ERROR, _REASONING_ALIAS_MAP
 
@@ -99,6 +106,16 @@ async def initialize_model_registry() -> List[str]:
             DEFAULT_MODEL: tuple(REASONING_EFFORT_SUFFIXES),
         }
         _REASONING_ALIAS_MAP = _merge_default_reasoning_aliases(_AVAILABLE_MODELS, fallback_aliases)
+
+    # Add Claude models to available models
+    for claude_model in CLAUDE_MODELS:
+        if claude_model not in _AVAILABLE_MODELS:
+            _AVAILABLE_MODELS.append(claude_model)
+    for alias in CLAUDE_ALIASES.keys():
+        if alias not in _AVAILABLE_MODELS:
+            _AVAILABLE_MODELS.append(alias)
+
+    logger.info("Added %d Claude model(s)", len(CLAUDE_MODELS) + len(CLAUDE_ALIASES))
     return list(_AVAILABLE_MODELS)
 
 
@@ -125,6 +142,11 @@ def choose_model(requested: Optional[str]) -> Tuple[str, Optional[str]]:
     """Validate the requested model name and return the model plus optional reasoning effort."""
 
     if requested:
+        # Check if it's a Claude model first
+        if is_claude_model(requested):
+            resolved = resolve_claude_model(requested)
+            return resolved, None
+
         base_model, effort = _split_model_and_effort(requested)
         if base_model in _AVAILABLE_MODELS:
             return base_model, effort
@@ -133,6 +155,13 @@ def choose_model(requested: Optional[str]) -> Tuple[str, Optional[str]]:
             f"Model '{requested}' is not available. Choose one of: {available or 'none'}"
         )
     return get_default_model(), None
+
+
+def get_backend_for_model(model: str) -> str:
+    """Return the backend type for a given model: 'claude' or 'codex'."""
+    if is_claude_model(model):
+        return "claude"
+    return "codex"
 
 
 def get_last_error() -> Optional[str]:

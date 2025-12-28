@@ -14,10 +14,14 @@ services:
       CODEX_HOME: /home/codex/.codex
       CODEX_WORKDIR: /workspace
       CODEX_PATH: codex
+      CLAUDE_PATH: claude
+      CLAUDE_CONFIG_DIR: /home/codex/.claude
     ports:
       - "8020:8000"
     volumes:
       - ${HOME}/.codex:/home/codex/.codex
+      - ${HOME}/.claude:/home/codex/.claude
+      - ${HOME}/.config/claude:/home/codex/.config/claude
       - codex-workspace:/workspace
 
 volumes:

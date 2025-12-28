@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     # Deprecated: ignored, but kept to avoid startup failures when legacy env remains.
     codex_model: Optional[str] = Field(default=None, alias="CODEX_MODEL")
 
+    # Claude CLI settings (uses OAuth, no API key needed)
+    claude_path: str = Field(default="claude", alias="CLAUDE_PATH")
+    claude_default_model: str = Field(default="claude-sonnet-4-20250514", alias="CLAUDE_DEFAULT_MODEL")
+    claude_timeout_seconds: int = Field(default=300, alias="CLAUDE_TIMEOUT")
+
+    # Usage logging settings
+    usage_log_dir: Optional[str] = Field(default=None, alias="WRAPPER_USAGE_LOG_DIR")
+
     # Default to loading from ".env". You can override the path by
     # passing `_env_file` when instantiating `Settings` (see bottom).
     model_config = SettingsConfigDict(case_sensitive=False, env_file=".env")

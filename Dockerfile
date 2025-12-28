@@ -8,12 +8,12 @@ ENV PYTHONUNBUFFERED=1 \
 ARG CODEX_UID=1000
 ARG CODEX_GID=1000
 
-# Install system dependencies and Codex CLI runtime
+# Install system dependencies, Codex CLI and Claude CLI
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates gnupg git build-essential \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    && npm install -g @openai/codex \
+    && npm install -g @openai/codex @anthropic-ai/claude-code \
     && npm cache clean --force \
     && rm -rf /var/lib/apt/lists/*
 

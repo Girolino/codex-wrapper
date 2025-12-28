@@ -9,11 +9,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from .codex import CodexError, run_codex, run_codex_last_message
+from .claude import ClaudeError, run_claude, run_claude_last_message
 from .config import settings
 from .deps import rate_limiter, verify_api_key
 from .model_registry import (
     choose_model,
     get_available_models,
+    get_backend_for_model,
     initialize_model_registry,
 )
 from .security import assert_local_only_or_raise
@@ -95,26 +97,62 @@ async def chat_completions(req: ChatCompletionRequest):
                 pass
         raise HTTPException(status_code=400, detail=str(e))
 
-    try:
-        if req.stream:
-            async def event_gen() -> AsyncIterator[bytes]:
-                async for text in run_codex(prompt, overrides, image_paths, model=model_name):
-                    if text:
-                        chunk = {
-                            "choices": [
-                                {"delta": {"content": text}, "index": 0, "finish_reason": None}
-                            ]
-                        }
-                        yield f"data: {json.dumps(chunk)}\n\n".encode()
-                yield b"data: [DONE]\n\n"
+    # Determine backend based on model
+    backend = get_backend_for_model(model_name)
 
-            return StreamingResponse(event_gen(), media_type="text/event-stream")
+    try:
+        if backend == "claude":
+            # Use Claude API
+            if req.stream:
+                async def event_gen() -> AsyncIterator[bytes]:
+                    async for text in run_claude(prompt, overrides, image_paths, model=model_name):
+                        if text:
+                            chunk = {
+                                "choices": [
+                                    {"delta": {"content": text}, "index": 0, "finish_reason": None}
+                                ]
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n".encode()
+                    yield b"data: [DONE]\n\n"
+
+                return StreamingResponse(event_gen(), media_type="text/event-stream")
+            else:
+                final = await run_claude_last_message(prompt, overrides, image_paths, model=model_name)
+                resp = ChatCompletionResponse(
+                    choices=[ChatChoice(message=ChatMessageResponse(content=final))]
+                )
+                return resp
         else:
-            final = await run_codex_last_message(prompt, overrides, image_paths, model=model_name)
-            resp = ChatCompletionResponse(
-                choices=[ChatChoice(message=ChatMessageResponse(content=final))]
-            )
-            return resp
+            # Use Codex CLI
+            if req.stream:
+                async def event_gen() -> AsyncIterator[bytes]:
+                    async for text in run_codex(prompt, overrides, image_paths, model=model_name):
+                        if text:
+                            chunk = {
+                                "choices": [
+                                    {"delta": {"content": text}, "index": 0, "finish_reason": None}
+                                ]
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n".encode()
+                    yield b"data: [DONE]\n\n"
+
+                return StreamingResponse(event_gen(), media_type="text/event-stream")
+            else:
+                final = await run_codex_last_message(prompt, overrides, image_paths, model=model_name)
+                resp = ChatCompletionResponse(
+                    choices=[ChatChoice(message=ChatMessageResponse(content=final))]
+                )
+                return resp
+    except ClaudeError as e:
+        status = getattr(e, "status_code", None) or 500
+        raise HTTPException(
+            status_code=status,
+            detail={
+                "message": str(e),
+                "type": "server_error" if status >= 500 else "upstream_error",
+                "code": None,
+            },
+        )
     except CodexError as e:
         status = getattr(e, "status_code", None) or 500
         raise HTTPException(
@@ -186,6 +224,12 @@ async def responses_endpoint(req: ResponsesRequest):
                 pass
         raise HTTPException(status_code=400, detail=str(e))
 
+    # Determine backend based on model
+    backend = get_backend_for_model(model)
+    run_fn = run_claude if backend == "claude" else run_codex
+    run_last_fn = run_claude_last_message if backend == "claude" else run_codex_last_message
+    BackendError = ClaudeError if backend == "claude" else CodexError
+
     try:
         if req.stream:
             async def event_gen() -> AsyncIterator[bytes]:
@@ -200,7 +244,7 @@ async def responses_endpoint(req: ResponsesRequest):
                     yield f"event: response.created\ndata: {json.dumps(created_evt)}\n\n".encode()
 
                     buf: list[str] = []
-                    async for text in run_codex(prompt, codex_overrides, image_paths, model=model):
+                    async for text in run_fn(prompt, codex_overrides, image_paths, model=model):
                         if text:
                             buf.append(text)
                             delta_evt = {"id": resp_id, "delta": text}
@@ -223,7 +267,7 @@ async def responses_endpoint(req: ResponsesRequest):
                         ],
                     ).model_dump()
                     yield f"event: response.completed\ndata: {json.dumps(final_obj)}\n\n".encode()
-                except CodexError as e:
+                except (ClaudeError, CodexError) as e:
                     err_evt = {"id": resp_id, "error": {"message": str(e)}}
                     yield f"event: response.error\ndata: {json.dumps(err_evt)}\n\n".encode()
                 finally:
@@ -236,7 +280,7 @@ async def responses_endpoint(req: ResponsesRequest):
             }
             return StreamingResponse(event_gen(), media_type="text/event-stream", headers=headers)
         else:
-            final = await run_codex_last_message(prompt, codex_overrides, image_paths, model=model)
+            final = await run_last_fn(prompt, codex_overrides, image_paths, model=model)
             resp = ResponsesObject(
                 id=resp_id,
                 created=created,
@@ -250,7 +294,7 @@ async def responses_endpoint(req: ResponsesRequest):
                 ],
             )
             return resp
-    except CodexError as e:
+    except (ClaudeError, CodexError) as e:
         status = getattr(e, "status_code", None) or 500
         raise HTTPException(
             status_code=status,
